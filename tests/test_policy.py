@@ -37,6 +37,22 @@ def test_empty_allowed_tools_means_nothing_is_allowed():
     assert engine.tool_allowed("dns_lookup") is False
 
 
+# --- rejection_reason ---
+
+
+def test_rejection_reason_none_when_allowed():
+    assert _engine().rejection_reason("dns_lookup") is None
+
+
+def test_rejection_reason_unknown_for_a_tool_outside_the_global_set():
+    assert _engine().rejection_reason("shell_exec") == "unknown"
+
+
+def test_rejection_reason_restricted_for_a_real_tool_outside_allowed_tools():
+    engine = _engine(allowed_tools=frozenset({"dns_lookup"}))
+    assert engine.rejection_reason("http_probe") == "restricted"
+
+
 # --- check_scope ---
 
 

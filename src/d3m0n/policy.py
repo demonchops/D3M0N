@@ -61,11 +61,21 @@ class PolicyEngine:
         self.allowed_tools = allowed_tools
 
     def tool_allowed(self, name: str) -> bool:
+        return self.rejection_reason(name) is None
+
+    def rejection_reason(self, name: str) -> str | None:
+        """None if `name` is allowed; otherwise which rule rejected it —
+        "unknown" (not a real tool at all) vs. "restricted" (a real tool,
+        just outside this specific allowed_tools subset). A caller that
+        wants to report an unknown tool name differently from "not
+        available to this specialist" needs this distinction; a plain
+        bool collapses them into the same unhelpful message either way.
+        """
         if name not in self.known_tools:
-            return False
+            return "unknown"
         if self.allowed_tools is not None and name not in self.allowed_tools:
-            return False
-        return True
+            return "restricted"
+        return None
 
     def check_scope(self, target: str) -> None:
         """Raises safety.OutOfScopeError on violation — unchanged from

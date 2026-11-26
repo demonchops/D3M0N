@@ -409,11 +409,19 @@ _DISPATCH: dict[str, Callable[..., dict]] = {
 }
 
 
-def run_tool(name: str, tool_input: dict, scope: Scope) -> dict:
+def run_tool(
+    name: str, tool_input: dict, scope: Scope, allowed_tools: frozenset[str] | None = None
+) -> dict:
     """Dispatch a tool call by name, via the PolicyEngine (policy.py) —
     tool-whitelist and scope checks both go through one PolicyEngine
     instance here, so it's the actual gate the real dispatch path uses,
     not a parallel object nothing calls.
+
+    `allowed_tools`, when given, further restricts the whitelist below
+    the global one — this is how a specialist sub-agent's tool calls
+    (see agent/specialists.py/delegation.py) are actually confined to its
+    own tool subset, not just "the schema it was sent didn't list the
+    others". Enforced here, independently of what the model was told.
 
     `finish` has no network target and is handled by the graph directly, so
     it's never passed here. `scope` is passed through to every dispatched
@@ -422,9 +430,12 @@ def run_tool(name: str, tool_input: dict, scope: Scope) -> dict:
     since it independently re-checks every host embedded in its input file
     rather than just the single declared `target`.
     """
-    policy = PolicyEngine(scope, known_tools=frozenset(_DISPATCH))
-    if not policy.tool_allowed(name):
+    policy = PolicyEngine(scope, known_tools=frozenset(_DISPATCH), allowed_tools=allowed_tools)
+    rejection = policy.rejection_reason(name)
+    if rejection == "unknown":
         return {"error": f"Unknown tool: {name!r}"}
+    if rejection == "restricted":
+        return {"error": f"Tool {name!r} is not available in this context."}
     # tool_input is model-controlled JSON, never validated against the
     # declared schema on this side. None of the schemas above list "scope"
     # as a property, but if a tool call's input happens to include that key

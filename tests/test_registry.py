@@ -32,13 +32,48 @@ def test_unknown_tool_name_rejected_by_policy_engine_not_dispatched():
     assert result == {"error": "Unknown tool: 'rm_dash_rf_everything'"}
 
 
+def test_allowed_tools_restriction_blocks_a_real_but_unlisted_tool(monkeypatch):
+    # A specialist's allowed_tools subset has to actually be enforced by
+    # run_tool() itself -- not just by what tool schema the model happens
+    # to have been sent -- or a hallucinated/prompt-injected call to a
+    # real tool outside the specialist's domain would still dispatch.
+    monkeypatch.setattr(
+        registry_mod, "dns_lookup", lambda target: {"hostname": target, "records": {}}
+    )
+    scope = parse_scope("example.com")
+    result = run_tool(
+        "dns_lookup", {"target": "example.com"}, scope, allowed_tools=frozenset({"http_probe"})
+    )
+    assert result == {"error": "Tool 'dns_lookup' is not available in this context."}
+
+
+def test_allowed_tools_restriction_permits_a_listed_tool(monkeypatch):
+    monkeypatch.setattr(
+        registry_mod, "dns_lookup", lambda target: {"hostname": target, "records": {}}
+    )
+    scope = parse_scope("example.com")
+    result = run_tool(
+        "dns_lookup", {"target": "example.com"}, scope, allowed_tools=frozenset({"dns_lookup"})
+    )
+    assert result == {"hostname": "example.com", "records": {}}
+
+
+def test_no_allowed_tools_restriction_means_global_whitelist_applies(monkeypatch):
+    monkeypatch.setattr(
+        registry_mod, "dns_lookup", lambda target: {"hostname": target, "records": {}}
+    )
+    scope = parse_scope("example.com")
+    result = run_tool("dns_lookup", {"target": "example.com"}, scope)
+    assert result == {"hostname": "example.com", "records": {}}
+
+
 def test_run_tool_actually_constructs_and_uses_a_policy_engine(monkeypatch):
     # White-box: prove run_tool's gating is genuinely asking a
     # PolicyEngine instance, not just independently reproducing the same
     # checks inline -- the module docstring's claim that this is "the
     # actual gate the real dispatch path uses" needs to be true, not
     # just coincidentally consistent with it.
-    calls = {"constructed": False, "tool_allowed": [], "check_scope": []}
+    calls = {"constructed": False, "rejection_reason": [], "check_scope": []}
 
     class SpyPolicyEngine:
         def __init__(self, scope, known_tools, allowed_tools=None):
@@ -46,8 +81,11 @@ def test_run_tool_actually_constructs_and_uses_a_policy_engine(monkeypatch):
             self._real = policy_mod.PolicyEngine(scope, known_tools, allowed_tools)
 
         def tool_allowed(self, name):
-            calls["tool_allowed"].append(name)
             return self._real.tool_allowed(name)
+
+        def rejection_reason(self, name):
+            calls["rejection_reason"].append(name)
+            return self._real.rejection_reason(name)
 
         def check_scope(self, target):
             calls["check_scope"].append(target)
@@ -62,7 +100,7 @@ def test_run_tool_actually_constructs_and_uses_a_policy_engine(monkeypatch):
     run_tool("dns_lookup", {"target": "example.com"}, scope)
 
     assert calls["constructed"] is True
-    assert calls["tool_allowed"] == ["dns_lookup"]
+    assert calls["rejection_reason"] == ["dns_lookup"]
     assert calls["check_scope"] == ["example.com"]
 
 
