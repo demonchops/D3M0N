@@ -159,6 +159,7 @@ def main(argv: list[str] | None = None) -> int:
         summary=final_state.get("summary"),
         summary_before_critic=final_state.get("summary_before_critic"),
         defense_recommendations=final_state.get("defense_recommendations"),
+        poc_exploits=final_state.get("poc_exploits"),
     )
 
     print("\n" + "=" * 70)
@@ -173,6 +174,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Defense recommendations: {len(defense['entries'])} (see report for remediation/detection detail)")
     elif defense and defense.get("generation_error"):
         print(f"Defense recommendations: generation failed ({defense['generation_error']})")
+    poc = final_state.get("poc_exploits")
+    if poc and poc.get("entries"):
+        print(
+            f"Proof-of-concept artifacts: {len(poc['entries'])} (in report) — "
+            "review before running; you run them, nothing here does"
+        )
+    elif poc and poc.get("generation_error"):
+        print(f"Proof-of-concept artifacts: generation failed ({poc['generation_error']})")
     print(f"Findings written to: {report_path}")
     events_path = final_state.get("events_path")
     if events_path:

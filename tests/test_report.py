@@ -43,3 +43,30 @@ def test_report_omits_defense_recommendations_when_absent(tmp_path):
     path = write_report(str(tmp_path), "test objective", "example.com", [], summary="Summary.")
     data = json.loads(open(path).read())
     assert "defense_recommendations" not in data
+
+
+def test_report_includes_poc_exploits_when_present(tmp_path):
+    pocs = {
+        "entries": [
+            {
+                "finding_summary": "SQLi in /search",
+                "vuln_class": "sql_injection",
+                "poc_type": "curl",
+                "poc": "curl '...'",
+                "success_indicator": "boolean diff",
+                "caveat": "read-only",
+            }
+        ],
+        "generation_error": None,
+    }
+    path = write_report(
+        str(tmp_path), "test objective", "example.com", [], summary="Summary.", poc_exploits=pocs
+    )
+    data = json.loads(open(path).read())
+    assert data["poc_exploits"] == pocs
+
+
+def test_report_omits_poc_exploits_when_absent(tmp_path):
+    path = write_report(str(tmp_path), "test objective", "example.com", [], summary="Summary.")
+    data = json.loads(open(path).read())
+    assert "poc_exploits" not in data

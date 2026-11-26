@@ -202,9 +202,9 @@ stopping at the first interesting thing it notices:
 
 It also raises the step budget (to 60, unless you've explicitly set
 `--max-steps` yourself — an explicit value is always respected, never
-second-guessed) and adds two extra, separate one-shot Claude calls after
-the main run, neither of which can break a run that otherwise succeeded —
-each falls back gracefully on its own failure:
+second-guessed) and adds three extra, separate one-shot Claude calls
+after the main run, none of which can break a run that otherwise
+succeeded — each falls back gracefully on its own failure:
 
 - A **skeptical self-review pass**: reads the draft summary against the
   actual raw tool findings and revises anything that reads more confident
@@ -219,6 +219,21 @@ each falls back gracefully on its own failure:
   generation fails (a bad response, an unreachable backend), it saves
   `generation_error` instead of silently implying there was nothing to
   flag.
+- A **PoC-generation pass**: for each finding that looks like a real,
+  confirmed-enough vulnerability, generates a minimal, non-destructive
+  proof-of-concept — a curl command, a short script, or a raw HTTP
+  request for Repeater — tied to the finding's actual host/path/
+  parameter, saved as `poc_exploits` in the JSON report. **These are
+  artifacts for you to review and run yourself** against your own
+  in-scope authorized target; nothing in D3M0N executes them (there's
+  still no tool here that fires anything at a target — see the boundary
+  below). The prompt steers toward demonstrative, non-destructive PoCs
+  (a boolean/read SQLi proof, not a `DROP`; an `alert(document.domain)`
+  marker, not cookie exfil; one IDOR request, not a scrape) — which is
+  both the safer choice and what responsible-disclosure / bug bounty
+  programs actually require. Any configured session cookie or Burp
+  credential that shows up verbatim in a generated PoC is redacted out
+  before the report is written, same as everywhere else.
 
 **Calibrating expectations:** this runs the real methodology more
 exhaustively and more systematically than hand-crafting an objective
@@ -442,6 +457,7 @@ src/d3m0n/
     specialists.py    the 4 specialist personas (prompt addendum + tool subset)
     delegation.py     delegate_to_specialist's schema + bounded sub-loop runner
     defense_mapper.py  --mode pentest's remediation/detection-rule pass
+    poc_generator.py  --mode pentest's non-destructive PoC artifacts (operator-run)
     backends.py       Claude vs. a local OpenAI-compatible model (see above)
     prompts.py       system prompt + per-node/specialist prompt templates
     state.py         shared agent state (objective, scope, history, findings)

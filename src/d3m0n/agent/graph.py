@@ -56,6 +56,7 @@ from langgraph.graph import END, StateGraph
 
 from d3m0n.agent.backends import OpenAICompatibleClient
 from d3m0n.agent.defense_mapper import run_defense_mapper
+from d3m0n.agent.poc_generator import run_poc_generator
 from d3m0n.agent.delegation import DELEGATE_TOOL_SCHEMA, run_specialist_subloop
 from d3m0n.agent.events import EventLog
 from d3m0n.agent.loop_steps import (
@@ -324,6 +325,7 @@ def run_agent(
         "events_path": events_path,
         "summary_before_critic": None,
         "defense_recommendations": None,
+        "poc_exploits": None,
     }
     final_state = compiled.invoke(initial)
 
@@ -353,6 +355,16 @@ def run_agent(
             _client(), objective, scope_raw, final_state["findings"]
         )
 
+    # PoC generator: same --mode pentest extras gate and same never-
+    # raises pattern as the defense mapper above. Produces minimal, non-
+    # destructive proof-of-concept ARTIFACTS for the operator to review
+    # and run themselves -- nothing here executes them -- see
+    # agent/poc_generator.py.
+    if use_critic_pass and final_state.get("findings"):
+        final_state["poc_exploits"] = run_poc_generator(
+            _client(), objective, scope_raw, final_state["findings"]
+        )
+
     # Last-resort redaction pass (policy.redact_known_secrets) over the
     # agent's own free-text summary before anyone reads it (the event
     # log, the printed console output, the saved report). Every
@@ -371,6 +383,15 @@ def run_agent(
             entry["finding_summary"] = redact_known_secrets(entry["finding_summary"])
             entry["remediation"] = redact_known_secrets(entry["remediation"])
             entry["detection_ideas"] = redact_known_secrets(entry["detection_ideas"])
+    if final_state.get("poc_exploits"):
+        # A generated PoC (a curl command, a script) is one of the
+        # likeliest places a configured session cookie / Burp credential
+        # would appear verbatim -- a PoC for an authenticated-only
+        # endpoint naturally wants to show the request with its auth. Run
+        # every field of every PoC entry through the same redaction pass.
+        for entry in final_state["poc_exploits"].get("entries", []):
+            for field in ("finding_summary", "vuln_class", "poc_type", "poc", "success_indicator", "caveat"):
+                entry[field] = redact_known_secrets(entry.get(field, ""))
 
     if event_log is not None:
         event_log.emit(

@@ -279,6 +279,152 @@ def test_defense_mapper_entries_get_redacted(monkeypatch):
     assert "LEAKED-TOKEN" not in entry["detection_ideas"]
 
 
+# --- PoC generator wiring (same --mode pentest gate as the defense mapper) ---
+
+
+def _quiet_defense_mapper(monkeypatch):
+    # The PoC tests don't care about the defense mapper -- stub it so it
+    # doesn't consume a scripted response or add noise.
+    monkeypatch.setattr(
+        graph_mod,
+        "run_defense_mapper",
+        lambda *a, **k: {"entries": [], "generation_error": None},
+    )
+
+
+def test_poc_generator_called_and_wired_when_enabled(monkeypatch):
+    _quiet_defense_mapper(monkeypatch)
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse([_tool_use("c1", "dns_lookup", target="example.com")]),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+    monkeypatch.setattr(registry_mod, "dns_lookup", lambda target: {"hostname": target})
+    captured = {}
+
+    def fake_poc(client, objective, scope_raw, findings):
+        captured["findings"] = findings
+        return {
+            "entries": [
+                {
+                    "finding_summary": "SQLi in /search",
+                    "vuln_class": "sql_injection",
+                    "poc_type": "curl",
+                    "poc": "curl '...'",
+                    "success_indicator": "boolean diff",
+                    "caveat": "read-only",
+                }
+            ],
+            "generation_error": None,
+        }
+
+    monkeypatch.setattr(graph_mod, "run_poc_generator", fake_poc)
+
+    final_state = graph_mod.run_agent(
+        "objective", "example.com", max_steps=5, live_events=False, use_critic_pass=True
+    )
+
+    assert captured["findings"] == final_state["findings"]
+    assert final_state["poc_exploits"]["entries"][0]["vuln_class"] == "sql_injection"
+
+
+def test_poc_generator_not_called_when_critic_pass_disabled(monkeypatch):
+    _quiet_defense_mapper(monkeypatch)
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse([_tool_use("c1", "dns_lookup", target="example.com")]),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+    monkeypatch.setattr(registry_mod, "dns_lookup", lambda target: {"hostname": target})
+
+    def boom(*a, **k):
+        raise AssertionError("must not call the PoC generator when use_critic_pass is False")
+
+    monkeypatch.setattr(graph_mod, "run_poc_generator", boom)
+
+    final_state = graph_mod.run_agent(
+        "objective", "example.com", max_steps=5, live_events=False, use_critic_pass=False
+    )
+    assert final_state["poc_exploits"] is None
+
+
+def test_poc_generator_not_called_with_zero_findings(monkeypatch):
+    _quiet_defense_mapper(monkeypatch)
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient([_ScriptedResponse([_tool_use("c1", "finish", summary="done")])]),
+    )
+
+    def boom(*a, **k):
+        raise AssertionError("must not call the PoC generator with zero findings")
+
+    monkeypatch.setattr(graph_mod, "run_poc_generator", boom)
+
+    final_state = graph_mod.run_agent(
+        "objective", "example.com", max_steps=5, live_events=False, use_critic_pass=True
+    )
+    assert final_state["poc_exploits"] is None
+
+
+def test_poc_entries_get_redacted(monkeypatch):
+    # The single most important safety property of this feature: a
+    # generated PoC for an authenticated endpoint naturally wants to show
+    # the request with its session cookie -- that configured credential
+    # must never survive into the saved report.
+    _quiet_defense_mapper(monkeypatch)
+    monkeypatch.setattr(
+        policy_mod, "SETTINGS", Settings(session_headers={"Cookie": "sid=LEAKED-TOKEN"})
+    )
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse([_tool_use("c1", "dns_lookup", target="example.com")]),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+    monkeypatch.setattr(registry_mod, "dns_lookup", lambda target: {"hostname": target})
+    monkeypatch.setattr(
+        graph_mod,
+        "run_poc_generator",
+        lambda client, objective, scope_raw, findings: {
+            "entries": [
+                {
+                    "finding_summary": "IDOR at /api/orders/5",
+                    "vuln_class": "idor",
+                    "poc_type": "curl",
+                    "poc": "curl -H 'Cookie: sid=LEAKED-TOKEN' 'https://example.com/api/orders/6'",
+                    "success_indicator": "returns another account's order",
+                    "caveat": "sid=LEAKED-TOKEN is the test account",
+                }
+            ],
+            "generation_error": None,
+        },
+    )
+
+    final_state = graph_mod.run_agent(
+        "objective", "example.com", max_steps=5, live_events=False, use_critic_pass=True
+    )
+
+    entry = final_state["poc_exploits"]["entries"][0]
+    for field in entry:
+        assert "LEAKED-TOKEN" not in entry[field], f"token leaked in {field}"
+    assert "REDACTED" in entry["poc"]
+
+
 # --- delegate_to_specialist, end to end through the real orchestrator loop ---
 
 
