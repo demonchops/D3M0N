@@ -1,5 +1,7 @@
 # D3M0N
 
+[![tests](https://github.com/demonchops/D3M0N/actions/workflows/tests.yml/badge.svg)](https://github.com/demonchops/D3M0N/actions/workflows/tests.yml)
+
 An autonomous AI recon/detection agent for **authorized** bug bounty hunting and
 penetration testing, inspired by [BitterSecurity/Decepticon](https://github.com/BitterSecurity/Decepticon).
 
@@ -580,10 +582,10 @@ dispatching — tool-whitelist and scope checks both go through it, so
 "did this action pass policy" has a single, inspectable answer rather
 than being implicit across a few call sites. It mostly wraps mechanisms
 that already existed and were already mandatory (`safety.enforce_scope`,
-the fixed `_DISPATCH` table); the one forward-looking addition is an
-optional `allowed_tools` restriction below the global whitelist, which
-nothing currently populates — it's a ready extension point, not a gap
-being papered over.
+the fixed `_DISPATCH` table); its `allowed_tools` restriction below the
+global whitelist is what confines a specialist sub-agent to its own tool
+subset (see "Specialist sub-agents" above), enforced here independently
+of what the specialist's own model was told.
 
 It also exposes `redact_known_secrets()`: one consolidated redaction
 pass covering every secret-bearing setting this project knows about
@@ -602,3 +604,16 @@ something resembling an exploit would just as reliably mangle that
 correct, intended output. Passive-only stays what it already was: an
 architectural fact (no tool in the registry can exploit or tamper with
 a target), checked here by the whitelist, not a runtime text heuristic.
+
+### Tests / CI
+
+```bash
+pip install -e . pytest
+pytest -q
+```
+
+The whole suite is mocked — no network, no `ANTHROPIC_API_KEY`, no real
+model — so it runs anywhere in a couple of seconds. GitHub Actions
+(`.github/workflows/tests.yml`) runs it on every pull request and on
+pushes to `main`, across Python 3.10–3.13, and also builds + vets the Go
+TUI. CI needs no secrets, for the same reason the local run doesn't.

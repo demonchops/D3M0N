@@ -1,0 +1,61 @@
+name: tests
+
+# Runs on every pull request (covers work pushed to a PR branch, like the
+# development branch this project uses) and on pushes to main (post-merge).
+# Scoping push to main avoids a redundant second run on PR branches, which
+# the pull_request trigger already covers.
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+# A new push to a branch cancels an in-progress run for that same branch,
+# so a rapid series of pushes to the PR doesn't queue up stale runs.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  python-tests:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false # show every Python version's result, not just the first failure
+      matrix:
+        python-version: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install project + pytest
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e . pytest
+      - name: Run test suite
+        # The whole suite is mocked -- no network, no ANTHROPIC_API_KEY, no
+        # real model -- so CI needs no secrets of any kind.
+        run: pytest -q
+
+  go-tui-build:
+    # The live TUI (tui/) is real committed Go code; build + vet it so a
+    # change there can't silently break without anyone noticing.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache-dependency-path: tui/go.sum
+      - name: Build
+        working-directory: tui
+        run: go build ./...
+      - name: Vet
+        working-directory: tui
+        run: go vet ./...
