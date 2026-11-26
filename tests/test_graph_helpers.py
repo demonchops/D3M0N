@@ -6,6 +6,7 @@ import json
 import pytest
 
 import d3m0n.agent.graph as graph_mod
+import d3m0n.agent.loop_steps as loop_steps_mod
 import d3m0n.policy as policy_mod
 from d3m0n.agent.backends import Block, OpenAICompatibleClient
 from d3m0n.config import Settings
@@ -52,7 +53,10 @@ def test_short_result_not_truncated():
 
 
 def test_long_result_truncated(monkeypatch):
-    monkeypatch.setattr(graph_mod, "SETTINGS", Settings(max_result_chars=50))
+    # _summarize_result now lives in loop_steps.py and reads ITS OWN
+    # SETTINGS global -- graph_mod.SETTINGS is a separate binding to the
+    # same original object, which patching here would leave untouched.
+    monkeypatch.setattr(loop_steps_mod, "SETTINGS", Settings(max_result_chars=50))
     result = {"data": "x" * 500}
     text = graph_mod._summarize_result(result)
     assert len(text) < 500
@@ -231,20 +235,27 @@ def test_planner_step_appends_assistant_message_and_increments_step():
 
 
 def test_tool_router_empty_calls_returns_empty_without_threadpool(monkeypatch):
+    # _tool_router now lives in loop_steps.py and uses ITS OWN
+    # `import concurrent.futures` -- patching graph_mod.concurrent would
+    # no longer be touching anything the real code reads (and graph.py
+    # doesn't even import concurrent.futures anymore).
     def boom(*a, **k):
         raise AssertionError("must not touch the thread pool for zero calls")
 
-    monkeypatch.setattr(graph_mod.concurrent.futures, "ThreadPoolExecutor", boom)
+    monkeypatch.setattr(loop_steps_mod.concurrent.futures, "ThreadPoolExecutor", boom)
     assert graph_mod._tool_router([], scope=None) == []
 
 
 def test_tool_router_dispatches_each_call_and_preserves_order(monkeypatch):
     calls = [Block(type="tool_use", id=f"c{i}", name="dns_lookup", input={"target": f"h{i}.com"}) for i in range(4)]
 
-    def fake_run_one(call, scope):
+    def fake_run_one(call, scope, allowed_tools=None):
         return ({"hostname": call.input["target"]}, None)
 
-    monkeypatch.setattr(graph_mod, "_run_one", fake_run_one)
+    # Same reasoning as above: _tool_router calls loop_steps.py's OWN
+    # _run_one internally, not whatever graph_mod._run_one happens to be
+    # re-exported as.
+    monkeypatch.setattr(loop_steps_mod, "_run_one", fake_run_one)
     outcomes = graph_mod._tool_router(calls, scope="fake-scope")
 
     assert [o[0]["hostname"] for o in outcomes] == ["h0.com", "h1.com", "h2.com", "h3.com"]

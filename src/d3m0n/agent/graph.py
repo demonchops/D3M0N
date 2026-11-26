@@ -10,20 +10,30 @@ Each turn of the loop is three named steps, in order:
   ResultInterpreter (_result_interpreter)  turn outcomes into tool_results,
                                             findings, and event-log entries
 
-These are three separate, independently-testable FUNCTIONS, called in
-sequence from ONE LangGraph node (`plan_and_act`) — deliberately not
-three separate graph nodes. Splitting them into real graph nodes would
-mean threading the model's in-flight proposed tool calls and their raw
-outcomes through AgentState as new transient fields, which (a) only
-works in-memory today because nothing here is serialized between nodes
-(add a checkpointer later and those fields would need to become plain
-JSON-able dicts, not raw SDK block objects) and (b) buys little beyond
-cosmetic graph shape, since nothing here currently uses LangGraph's own
-per-node checkpointing/visualization. Named functions get the same
-clarity and testability without that risk to the most exercised part of
-this project.
+These live in agent/loop_steps.py as plain, independently-testable
+FUNCTIONS, called in sequence from ONE LangGraph node (`plan_and_act`
+below) — deliberately not three separate graph nodes. Splitting them
+into real graph nodes would mean threading the model's in-flight
+proposed tool calls and their raw outcomes through AgentState as new
+transient fields, which (a) only works in-memory today because nothing
+here is serialized between nodes (add a checkpointer later and those
+fields would need to become plain JSON-able dicts, not raw SDK block
+objects) and (b) buys little beyond cosmetic graph shape, since nothing
+here currently uses LangGraph's own per-node checkpointing/
+visualization. Named functions get the same clarity and testability
+without that risk to the most exercised part of this project.
 
-Two efficiency features live here, on top of a plain linear loop:
+Those same three functions are also reused, unchanged, by
+agent/delegation.py's specialist sub-loops — the top-level orchestrator
+here and a specialist sub-agent are the same KIND of loop, just driven
+by a different (system prompt, tool list, allowed_tools) triple. The
+top-level loop's own tool list (_ORCHESTRATOR_TOOLS, below) is the
+normal 16-tool registry plus one more pseudo-tool, delegate_to_specialist
+— visible only here, never inside a specialist's own tool list, which
+is what actually prevents a specialist from delegating further.
+
+Two efficiency features live in loop_steps.py, on top of a plain linear
+loop:
 
 1. Independent tool calls the model batches into one response are executed
    concurrently (they're all I/O-bound: sockets/subprocesses), so a turn
@@ -37,7 +47,6 @@ Two efficiency features live here, on top of a plain linear loop:
 
 from __future__ import annotations
 
-import concurrent.futures
 import json
 import os
 from datetime import datetime, timezone
@@ -47,21 +56,30 @@ from langgraph.graph import END, StateGraph
 
 from d3m0n.agent.backends import OpenAICompatibleClient
 from d3m0n.agent.defense_mapper import run_defense_mapper
+from d3m0n.agent.delegation import DELEGATE_TOOL_SCHEMA, run_specialist_subloop
 from d3m0n.agent.events import EventLog
-from d3m0n.agent.prompts import CRITIC_SYSTEM_PROMPT, SYSTEM_PROMPT, objective_prompt
+from d3m0n.agent.loop_steps import (
+    _planner_step,
+    _result_interpreter,
+    _run_one,  # noqa: F401 - re-exported for backward-compat test access (graph_mod._run_one)
+    _short_note,  # noqa: F401 - re-exported for backward-compat test access
+    _summarize_result,  # noqa: F401 - re-exported for backward-compat test access
+    _tool_router,
+)
+from d3m0n.agent.prompts import CRITIC_SYSTEM_PROMPT, objective_prompt
 from d3m0n.agent.state import AgentState
 from d3m0n.config import SETTINGS
 from d3m0n.policy import redact_known_secrets
 from d3m0n.safety import OutOfScopeError, Scope, parse_scope
-from d3m0n.tools.registry import TOOL_SCHEMAS, run_tool
+from d3m0n.tools.registry import TOOL_SCHEMAS
 
-_SYSTEM_BLOCKS = [{"type": "text", "text": SYSTEM_PROMPT, "cache_control": {"type": "ephemeral"}}]
-
-# Cache the tool schema array too — it's static for the whole run, and seven
-# tool definitions add up to a few hundred tokens resent every turn otherwise.
-_TOOLS_WITH_CACHE: list[dict] = [dict(t) for t in TOOL_SCHEMAS]
-if _TOOLS_WITH_CACHE:
-    _TOOLS_WITH_CACHE[-1] = {**_TOOLS_WITH_CACHE[-1], "cache_control": {"type": "ephemeral"}}
+# The top-level orchestrator's own tool list: every registered tool plus
+# delegate_to_specialist. Built fresh here (not by appending to
+# loop_steps._TOOLS_WITH_CACHE) so the cache_control marker lands on the
+# true last entry of THIS list, not the 16-tool list's old last entry.
+_ORCHESTRATOR_TOOLS: list[dict] = [dict(t) for t in TOOL_SCHEMAS] + [dict(DELEGATE_TOOL_SCHEMA)]
+if _ORCHESTRATOR_TOOLS:
+    _ORCHESTRATOR_TOOLS[-1] = {**_ORCHESTRATOR_TOOLS[-1], "cache_control": {"type": "ephemeral"}}
 
 
 def _client():
@@ -90,196 +108,6 @@ def _client():
             "'Running without an API key' section."
         )
     return anthropic.Anthropic(api_key=SETTINGS.anthropic_api_key)
-
-
-def _set_cache_breakpoint(state: AgentState) -> None:
-    """Move the single rolling cache breakpoint to the end of the message
-    history as it stands right now (everything settled before this turn's
-    new content). Anthropic matches the longest previously-cached prefix, so
-    moving one breakpoint forward each turn is enough to get incremental
-    caching across the whole loop — there's no need to keep re-marking every
-    earlier point.
-    """
-    prev = state.get("cache_breakpoint")
-    if prev is not None:
-        msg_idx, block_idx = prev
-        try:
-            state["messages"][msg_idx]["content"][block_idx].pop("cache_control", None)
-        except (IndexError, KeyError, TypeError):
-            pass
-
-    if not state["messages"]:
-        return
-    last_msg = state["messages"][-1]
-    content = last_msg["content"]
-    if isinstance(content, str):
-        content = [{"type": "text", "text": content}]
-        last_msg["content"] = content
-    if not content:
-        return
-    content[-1]["cache_control"] = {"type": "ephemeral"}
-    state["cache_breakpoint"] = (len(state["messages"]) - 1, len(content) - 1)
-
-
-def _summarize_result(result: dict) -> str:
-    """Cap how many characters of a tool result go back into the LLM's
-    context. The full, untruncated result still lands in `findings` (and
-    therefore in the final JSON report) — this only controls what gets
-    re-sent, and re-priced, on every subsequent turn."""
-    text = str(result)
-    limit = SETTINGS.max_result_chars
-    if len(text) <= limit:
-        return text
-    omitted = len(text) - limit
-    return f"{text[:limit]}\n...[truncated {omitted} chars; full result is in the run's findings report]"
-
-
-def _run_one(call, scope: Scope) -> tuple[dict | None, OutOfScopeError | None]:
-    try:
-        return run_tool(call.name, call.input, scope), None
-    except OutOfScopeError as exc:
-        return None, exc
-
-
-def _planner_step(client, state: AgentState):
-    """The Planner: ask the model what to do next given the conversation
-    so far, and record its raw response into state. Returns the raw
-    response object (its .content list of blocks) so the caller can
-    decide what, if anything, needs executing."""
-    _set_cache_breakpoint(state)
-    response = client.messages.create(
-        model=SETTINGS.model,
-        max_tokens=3072,
-        system=_SYSTEM_BLOCKS,
-        tools=_TOOLS_WITH_CACHE,
-        messages=state["messages"],
-    )
-    assistant_content = [block.model_dump() for block in response.content]
-    state["messages"].append({"role": "assistant", "content": assistant_content})
-    state["step"] += 1
-    return response
-
-
-def _tool_router(exec_calls: list, scope: Scope) -> list[tuple[dict | None, OutOfScopeError | None]]:
-    """The ToolRouter: dispatch every non-finish tool call the Planner
-    just proposed, through registry.run_tool() (which itself gates every
-    call through a PolicyEngine — see policy.py). Independent calls the
-    model batched into one turn run concurrently, since they're all
-    I/O-bound (sockets/subprocesses) — a real wall-clock win, not just
-    bookkeeping."""
-    if not exec_calls:
-        return []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(8, len(exec_calls))) as pool:
-        return list(pool.map(lambda c: _run_one(c, scope), exec_calls))
-
-
-def _result_interpreter(
-    exec_calls: list,
-    exec_outcomes: list[tuple[dict | None, OutOfScopeError | None]],
-    finish_call,
-    state: AgentState,
-    event_log: EventLog | None,
-) -> list[dict]:
-    """The ResultInterpreter: turn the ToolRouter's raw outcomes into the
-    tool_result content blocks the model sees next, record each
-    successful call as a finding, and log every outcome. Also handles
-    the finish call's bookkeeping (state["done"]/state["summary"]),
-    since that's just one more kind of result to interpret."""
-    tool_results = []
-    for call, (result, exc) in zip(exec_calls, exec_outcomes):
-        target = call.input.get("target", "")
-        if exc is not None:
-            content = f"BLOCKED by scope enforcement: {exc}"
-            if event_log is not None:
-                event_log.emit(
-                    "tool_done",
-                    step=state["step"],
-                    tool=call.name,
-                    target=target,
-                    ok=False,
-                    note="blocked by scope enforcement",
-                )
-        else:
-            state["findings"].append({"tool": call.name, "input": call.input, "result": result})
-            content = _summarize_result(result)
-            if event_log is not None:
-                ok = "error" not in result
-                note = str(result.get("error", "")) if not ok else _short_note(call.name, result)
-                event_log.emit(
-                    "tool_done",
-                    step=state["step"],
-                    tool=call.name,
-                    target=target,
-                    ok=ok,
-                    note=note[:120],
-                )
-        tool_results.append({"type": "tool_result", "tool_use_id": call.id, "content": content})
-
-    if finish_call is not None:
-        state["done"] = True
-        state["summary"] = finish_call.input.get("summary", "")
-        tool_results.append(
-            {"type": "tool_result", "tool_use_id": finish_call.id, "content": "Run finished."}
-        )
-
-    return tool_results
-
-
-def _short_note(tool_name: str, result: dict) -> str:
-    """One-line human summary of a successful tool result, for the live TUI."""
-    if tool_name == "subfinder_scan":
-        return f"{result.get('count', 0)} subdomains"
-    if tool_name == "nuclei_scan":
-        return f"{result.get('count', 0)} template matches"
-    if tool_name == "ffuf_scan":
-        return f"{result.get('count', 0)} paths found"
-    if tool_name == "http_probe":
-        return f"HTTP {result.get('status')} — {result.get('server') or 'no server header'}"
-    if tool_name == "tls_info":
-        return f"expires in {result.get('expires_in_days')}d"
-    if tool_name == "burp_scan":
-        note = f"{result.get('issue_count', 0)} Burp issues ({result.get('status')})"
-        high_or_above = sum(
-            1 for i in result.get("issues", []) if (i.get("severity_score") or 0) >= 3
-        )
-        if high_or_above:
-            note += f", {high_or_above} high/critical"
-        return note
-    if tool_name == "burp_traffic_review":
-        return f"{result.get('items_flagged', 0)} flagged of {result.get('items_total', 0)}"
-    if tool_name == "idor_check":
-        sim = result.get("a_vs_b_body_similarity")
-        note = f"A/B similarity {sim}" if sim is not None else "compared"
-        enum = result.get("enumeration", {})
-        if "probes" in enum:
-            note += f", {len(enum['probes'])} ids enumerated"
-        return note
-    if tool_name == "crawl_site":
-        return f"{result.get('pages_visited', 0)} pages, {len(result.get('forms_found', []))} forms"
-    if tool_name == "js_secrets_scan":
-        high = sum(1 for f in result.get("findings", []) if f.get("confidence") == "high")
-        note = f"{result.get('finding_count', 0)} pattern matches"
-        if high:
-            note += f" ({high} high-confidence)"
-        filtered = result.get("filtered_placeholder_count", 0)
-        if filtered:
-            note += f", {filtered} placeholders filtered"
-        return note
-    if tool_name == "graphql_introspect":
-        return "introspection ENABLED" if result.get("introspection_enabled") else "introspection off"
-    if tool_name == "cors_check":
-        flags = result.get("flags", [])
-        return f"{len(flags)} CORS flags: {', '.join(flags)}" if flags else "no CORS flags"
-    if tool_name == "security_headers_check":
-        note = f"{result.get('finding_count', 0)} header findings"
-        if result.get("clickjacking", {}).get("likely_frameable"):
-            note += ", likely frameable"
-        return note
-    if tool_name == "subdomain_takeover_check":
-        if not result.get("matches_known_service"):
-            return "no known-provider CNAME"
-        return f"{result.get('service')}: {result.get('fingerprint_check')}"
-    return "ok"
 
 
 _CRITIC_FINDINGS_CHAR_LIMIT = 60_000
@@ -326,14 +154,71 @@ def run_critic_pass(objective: str, scope_raw: str, draft_summary: str, findings
         return draft_summary
 
 
+def _handle_delegate_call(call, scope: Scope, client, state: AgentState, event_log: EventLog | None) -> dict:
+    """Runs one delegate_to_specialist call via agent/delegation.py's
+    bounded sub-loop, merges its findings into the top-level findings
+    list (each tagged "via_specialist"), logs it through the same
+    step/tool_done event shape a normal tool call uses (as
+    "delegate:<specialist>" — see graph.py's module docstring on why
+    this doesn't need a new TUI-recognized event type for a first cut),
+    and returns the tool_result content block for it."""
+    specialist_name = call.input.get("specialist", "")
+    task = call.input.get("task", "")
+    target = call.input.get("target", "")
+
+    if event_log is not None:
+        event_log.emit(
+            "step",
+            step=state["step"],
+            tools=[{"name": f"delegate:{specialist_name}", "target": target}],
+        )
+
+    result = run_specialist_subloop(specialist_name, task, target, scope, client, event_log)
+    state["findings"].extend(
+        {
+            "tool": f["tool"],
+            "input": f["input"],
+            "result": f["result"],
+            "via_specialist": f["via_specialist"],
+        }
+        for f in result["findings"]
+    )
+
+    if event_log is not None:
+        ok = result["error"] is None
+        note = result["error"] or f"{len(result['findings'])} findings, {result['steps_used']} steps"
+        event_log.emit(
+            "tool_done",
+            step=state["step"],
+            tool=f"delegate:{specialist_name}",
+            target=target,
+            ok=ok,
+            note=note[:120],
+        )
+
+    if result["error"]:
+        content = f"Specialist {specialist_name!r} failed: {result['error']}"
+    else:
+        content = (
+            f"Specialist {specialist_name!r} finished ({result['steps_used']} steps, "
+            f"{len(result['findings'])} findings): {result['summary']}"
+        )
+    limit = SETTINGS.max_result_chars
+    if len(content) > limit:
+        content = f"{content[:limit]}\n...[truncated; full specialist findings are in the run's findings report]"
+    return {"type": "tool_result", "tool_use_id": call.id, "content": content}
+
+
 def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_directive: str | None = None):
     client = _client()
 
     def plan_and_act(state: AgentState) -> AgentState:
-        """One turn of the loop: Planner -> ToolRouter -> ResultInterpreter.
-        Deliberately one LangGraph node calling three named functions in
-        sequence, not three separate graph nodes — see the module
-        docstring for why."""
+        """One turn of the loop: Planner -> ToolRouter -> ResultInterpreter,
+        plus delegate_to_specialist calls (handled separately — see
+        _handle_delegate_call and agent/delegation.py, not routed through
+        ToolRouter/registry.run_tool at all). Deliberately one LangGraph
+        node calling named functions in sequence, not separate graph
+        nodes — see the module docstring for why."""
         if state["step"] == 0:
             state["messages"].append(
                 {
@@ -344,7 +229,7 @@ def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_dir
                 }
             )
 
-        response = _planner_step(client, state)
+        response = _planner_step(client, state, tools=_ORCHESTRATOR_TOOLS)
 
         tool_uses = [b for b in response.content if b.type == "tool_use"]
         if not tool_uses:
@@ -354,7 +239,10 @@ def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_dir
             return state
 
         finish_call = next((c for c in tool_uses if c.name == "finish"), None)
-        exec_calls = [c for c in tool_uses if c.name != "finish"]
+        delegate_calls = [c for c in tool_uses if c.name == "delegate_to_specialist"]
+        exec_calls = [
+            c for c in tool_uses if c.name not in ("finish", "delegate_to_specialist")
+        ]
 
         if event_log is not None and exec_calls:
             event_log.emit(
@@ -365,6 +253,14 @@ def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_dir
 
         exec_outcomes = _tool_router(exec_calls, scope)
         tool_results = _result_interpreter(exec_calls, exec_outcomes, finish_call, state, event_log)
+
+        # Delegate calls run sequentially, one at a time -- each one is
+        # already a multi-turn sub-conversation of its own, so batching
+        # them concurrently the way exec_calls are would multiply API
+        # rate pressure for comparatively little wall-clock win. A
+        # deliberate v1 scope limitation, not an oversight.
+        for call in delegate_calls:
+            tool_results.append(_handle_delegate_call(call, scope, client, state, event_log))
 
         state["messages"].append({"role": "user", "content": tool_results})
         return state

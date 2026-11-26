@@ -277,3 +277,81 @@ def test_defense_mapper_entries_get_redacted(monkeypatch):
     assert "LEAKED-TOKEN" not in entry["finding_summary"]
     assert "LEAKED-TOKEN" not in entry["remediation"]
     assert "LEAKED-TOKEN" not in entry["detection_ideas"]
+
+
+# --- delegate_to_specialist, end to end through the real orchestrator loop ---
+
+
+def test_orchestrator_can_delegate_to_a_specialist(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                # Top-level turn 1: delegate to web_recon.
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "c1",
+                            "delegate_to_specialist",
+                            specialist="web_recon",
+                            task="map it",
+                            target="example.com",
+                        )
+                    ]
+                ),
+                # Specialist's own turn 1: calls dns_lookup.
+                _ScriptedResponse([_tool_use("s1", "dns_lookup", target="example.com")]),
+                # Specialist's own turn 2: finish.
+                _ScriptedResponse([_tool_use("s2", "finish", summary="mapped it")]),
+                # Top-level turn 2: finish.
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done overall")]),
+            ]
+        ),
+    )
+    monkeypatch.setattr(registry_mod, "dns_lookup", lambda target: {"hostname": target})
+
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+
+    assert final_state["summary"] == "done overall"
+    assert len(final_state["findings"]) == 1
+    assert final_state["findings"][0]["tool"] == "dns_lookup"
+    assert final_state["findings"][0]["via_specialist"] == "web_recon"
+    # The top-level loop itself only took 2 steps -- the specialist's own
+    # turns are its own sub-loop, not additional top-level steps.
+    assert final_state["step"] == 2
+
+
+def test_delegation_result_summarized_back_to_orchestrator(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "c1",
+                            "delegate_to_specialist",
+                            specialist="web_recon",
+                            task="map it",
+                            target="example.com",
+                        )
+                    ]
+                ),
+                _ScriptedResponse([_tool_use("s1", "finish", summary="nothing notable found")]),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+
+    tool_result_texts = [
+        block["content"]
+        for msg in final_state["messages"]
+        if msg["role"] == "user" and isinstance(msg["content"], list)
+        for block in msg["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+    assert any("web_recon" in t and "nothing notable found" in t for t in tool_result_texts)

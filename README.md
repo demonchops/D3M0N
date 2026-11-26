@@ -229,6 +229,44 @@ It won't find a novel logic bug no tool here has a pattern for, and it
 still only ever reports leads with a verification recipe, never a
 guarantee.
 
+## Specialist sub-agents
+
+The top-level agent can delegate a bounded sub-task to one of four
+specialists instead of working everything itself with the full 16-tool
+list:
+
+- **`web_recon`** — DNS, HTTP headers/TLS, nmap, crawling, subdomain
+  enumeration, CORS/clickjacking/cookie checks, subdomain takeover.
+- **`injection_analysis`** — triages SQLi/XSS/SSTI/command-injection-class
+  signals from `nuclei_scan`/`burp_scan`/`burp_traffic_review`/
+  `js_secrets_scan`/`graphql_introspect` and writes sharper, vulnerability-
+  class-specific verification recipes than the general-purpose planner
+  would. It has no payload-sending tool — Burp's own Scanner engine sends
+  the test requests, under your own authorized scan config, same as
+  everywhere else in this project. This specialist's job is better
+  triage, not a new way to test for injection.
+- **`access_control`** — `idor_check` only, for cross-session/IDOR checks
+  on a specific resource.
+- **`fuzzing`** — `ffuf_scan` + `crawl_site`, for hidden content
+  discovery.
+
+Each specialist is just a (system-prompt addendum, tool subset) pair —
+a narrower *view* into the exact same `PolicyEngine`-gated tool registry
+everything else uses, not a new capability. The restriction is enforced
+by `registry.run_tool()` itself (independently of what the specialist's
+own model was told), and a specialist's own tool list never includes
+`delegate_to_specialist` — that, not prompt wording, is what actually
+prevents a specialist from delegating further.
+
+This costs more than the single-agent loop: a delegation is an extra,
+several-turn sub-conversation on top of the orchestrator's own turns,
+not one tool call. It buys better per-domain reasoning on substantial,
+well-defined sub-tasks (map a whole host; triage a batch of scanner
+findings; check a specific resource for IDOR), not new detection
+capability the underlying tools don't already have. The orchestrator
+decides when delegating is worth it — nothing requires it, and a run
+that never delegates behaves exactly as it did before this existed.
+
 ## Burp Suite integration
 
 Two tools, because which one applies depends on your Burp edition — and in
@@ -398,11 +436,14 @@ src/d3m0n/
                      gate) + redact_known_secrets() over the agent's summary
   config.py         settings (model name, timeouts, output dir, result-size cap)
   agent/
-    graph.py         LangGraph state machine: Planner/ToolRouter/
-                     ResultInterpreter per turn + the efficiency layer (below)
+    graph.py         top-level orchestrator loop + delegate_to_specialist wiring
+    loop_steps.py     Planner/ToolRouter/ResultInterpreter -- shared by the top-
+                     level loop AND every specialist sub-loop (see below)
+    specialists.py    the 4 specialist personas (prompt addendum + tool subset)
+    delegation.py     delegate_to_specialist's schema + bounded sub-loop runner
     defense_mapper.py  --mode pentest's remediation/detection-rule pass
     backends.py       Claude vs. a local OpenAI-compatible model (see above)
-    prompts.py       system prompt + per-node prompt templates
+    prompts.py       system prompt + per-node/specialist prompt templates
     state.py         shared agent state (objective, scope, history, findings)
     events.py        best-effort JSONL event log, read by tui/
   tools/
