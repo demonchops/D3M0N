@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 
 from d3m0n.agent.graph import run_agent
@@ -14,7 +15,7 @@ from d3m0n.safety import (
     parse_scope,
     print_scope_file_banner,
 )
-from d3m0n.tools.report import write_report
+from d3m0n.tools.report import write_poc_files, write_report
 
 
 def _resolve_mode(mode: str, max_steps: int, default_max_steps: int) -> tuple[str | None, int, bool]:
@@ -177,10 +178,14 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Defense recommendations: generation failed ({defense['generation_error']})")
     poc = final_state.get("poc_exploits")
     if poc and poc.get("entries"):
+        poc_files = write_poc_files(SETTINGS.output_dir, poc)
         print(
-            f"Proof-of-concept artifacts: {len(poc['entries'])} (in report) — "
-            "review before running; you run them, nothing here does"
+            f"Proof-of-concept artifacts: {len(poc['entries'])} — review before running; "
+            "you run them, nothing here does"
         )
+        if poc_files:
+            poc_dir = os.path.dirname(poc_files[0])
+            print(f"  (runnable PoC files written to: {poc_dir})")
     elif poc and poc.get("generation_error"):
         print(f"Proof-of-concept artifacts: generation failed ({poc['generation_error']})")
     board = final_state.get("blackboard")
