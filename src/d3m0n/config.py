@@ -44,6 +44,12 @@ class Settings:
     tool_timeout_s: int = int(os.environ.get("D3M0N_TOOL_TIMEOUT", "30"))
     output_dir: str = os.environ.get("D3M0N_OUTPUT_DIR", "./d3m0n_runs")
     max_result_chars: int = int(os.environ.get("D3M0N_MAX_RESULT_CHARS", "4000"))
+    # Retry/backoff for transient model-API errors (a 529 overload, a 429
+    # rate-limit, a 5xx, a dropped connection) so a long run survives a
+    # hiccup instead of dying on step 47 of 60 — see agent/retry.py.
+    # max_retries=0 disables retry entirely.
+    max_retries: int = int(os.environ.get("D3M0N_MAX_RETRIES", "4"))
+    retry_base_delay_s: float = float(os.environ.get("D3M0N_RETRY_BASE_DELAY", "1.0"))
     anthropic_api_key: str | None = os.environ.get("ANTHROPIC_API_KEY")
     # Burp Suite Professional/Enterprise's REST API (Settings > Suite > REST
     # API in Burp). Community Edition has no Scanner/REST API — see

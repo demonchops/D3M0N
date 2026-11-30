@@ -69,6 +69,7 @@ from d3m0n.agent.loop_steps import (
     _tool_router,
 )
 from d3m0n.agent.prompts import CRITIC_SYSTEM_PROMPT, objective_prompt
+from d3m0n.agent.retry import RetryingClient
 from d3m0n.agent.state import AgentState
 from d3m0n.config import SETTINGS
 from d3m0n.policy import redact_known_secrets
@@ -88,11 +89,13 @@ if _ORCHESTRATOR_TOOLS:
 
 
 def _client():
-    """Returns whichever backend is configured. Both duck-type
+    """Returns whichever backend is configured, wrapped in a
+    RetryingClient (agent/retry.py) so every .messages.create call —
+    main loop, specialist sub-loops, and the critic/defense/PoC passes —
+    survives transient API errors. Both backends duck-type
     anthropic.Anthropic()'s surface (.messages.create(...) -> something
-    with a .content list of blocks), so nothing below this function
-    needs to know or care which one it got — including run_critic_pass,
-    which calls this too.
+    with a .content list of blocks), and so does the retry wrapper, so
+    nothing below this function needs to know or care which one it got.
     """
     if SETTINGS.backend == "local":
         if not SETTINGS.local_model_url:
@@ -101,18 +104,20 @@ def _client():
                 "http://localhost:11434/v1 for Ollama) — see the README's "
                 "'Running without an API key' section."
             )
-        return OpenAICompatibleClient(
+        inner = OpenAICompatibleClient(
             SETTINGS.local_model_url, SETTINGS.local_model_api_key or "not-needed"
         )
-    if SETTINGS.backend != "anthropic":
+    elif SETTINGS.backend != "anthropic":
         raise RuntimeError(f"Unknown D3M0N_BACKEND {SETTINGS.backend!r}; use 'anthropic' or 'local'.")
-    if not SETTINGS.anthropic_api_key:
+    elif not SETTINGS.anthropic_api_key:
         raise RuntimeError(
             "ANTHROPIC_API_KEY is not set. Set D3M0N_BACKEND=local (with D3M0N_LOCAL_MODEL_URL) "
             "to run against a self-hosted model instead — see the README's "
             "'Running without an API key' section."
         )
-    return anthropic.Anthropic(api_key=SETTINGS.anthropic_api_key)
+    else:
+        inner = anthropic.Anthropic(api_key=SETTINGS.anthropic_api_key)
+    return RetryingClient(inner, SETTINGS.max_retries, SETTINGS.retry_base_delay_s)
 
 
 _CRITIC_FINDINGS_CHAR_LIMIT = 60_000

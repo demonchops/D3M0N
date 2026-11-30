@@ -486,6 +486,7 @@ src/d3m0n/
     defense_mapper.py  --mode pentest's remediation/detection-rule pass
     poc_generator.py  --mode pentest's non-destructive PoC artifacts (operator-run)
     backends.py       Claude vs. a local OpenAI-compatible model (see above)
+    retry.py          retry-with-backoff wrapper so long runs survive transient API errors
     prompts.py       system prompt + per-node/specialist prompt templates
     state.py         shared agent state (objective, scope, history, findings)
     events.py        best-effort JSONL event log, read by tui/
@@ -592,6 +593,19 @@ Two things keep this from getting slow/expensive as a run goes long:
 Tune `--max-steps` (default 25) down for a quick pass and up for a
 thorough one — cost scales with how many turns you let it take, so this is
 still the main lever you control directly.
+
+### Resilience
+
+Every model call goes through a retry-with-backoff wrapper
+(`agent/retry.py`), so a long run doesn't die and lose everything on a
+single transient API error — a `529` overload, a `429` rate-limit, a
+`5xx`, or a dropped connection. Those are retried with exponential
+backoff and full jitter; permanent client errors (`400`/`401`/`403`/
+`404`/`422`) are **not** retried, since retrying a bad request just burns
+time and tokens. Tune with `D3M0N_MAX_RETRIES` (default 4; `0` disables)
+and `D3M0N_RETRY_BASE_DELAY` (default 1.0s). A local-model backend being
+down isn't retried here — that's usually a persistent condition better
+surfaced at once than silently retried.
 
 ## Extending it
 

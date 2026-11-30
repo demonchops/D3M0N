@@ -9,6 +9,7 @@ import d3m0n.agent.graph as graph_mod
 import d3m0n.agent.loop_steps as loop_steps_mod
 import d3m0n.policy as policy_mod
 from d3m0n.agent.backends import Block, OpenAICompatibleClient
+from d3m0n.agent.retry import RetryingClient
 from d3m0n.config import Settings
 
 
@@ -23,7 +24,10 @@ def test_client_anthropic_backend_succeeds_with_key(monkeypatch):
         graph_mod, "SETTINGS", Settings(backend="anthropic", anthropic_api_key="sk-ant-fake")
     )
     client = graph_mod._client()
-    assert isinstance(client, graph_mod.anthropic.Anthropic)
+    # _client() now wraps the backend in a RetryingClient (agent/retry.py);
+    # the real Anthropic client is underneath as .inner.
+    assert isinstance(client, RetryingClient)
+    assert isinstance(client.inner, graph_mod.anthropic.Anthropic)
 
 
 def test_client_local_backend_requires_url(monkeypatch):
@@ -37,7 +41,9 @@ def test_client_local_backend_succeeds_with_url(monkeypatch):
         graph_mod, "SETTINGS", Settings(backend="local", local_model_url="http://localhost:11434/v1")
     )
     client = graph_mod._client()
-    assert isinstance(client, OpenAICompatibleClient)
+    assert isinstance(client, RetryingClient)
+    assert isinstance(client.inner, OpenAICompatibleClient)
+    # .base_url is delegated through the wrapper's __getattr__.
     assert client.base_url == "http://localhost:11434/v1"
 
 
