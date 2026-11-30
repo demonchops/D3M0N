@@ -55,6 +55,31 @@ interesting for a bug bounty report"
 You'll be asked once per run to confirm authorization before anything touches
 the network, unless you use `--scope-file` (below).
 
+### Docker (ships the detection toolset)
+
+Four tools — `nmap_scan`, `subfinder_scan`, `nuclei_scan`, `ffuf_scan` —
+shell out to external binaries, and politely no-op with "`<binary>` is not
+installed" when those aren't on `PATH`. The provided `Dockerfile` builds
+an image with `nmap`, `subfinder`, `nuclei`, and `ffuf` installed, so
+those tools are functional out of the box:
+
+```bash
+docker build -t d3m0n .
+docker run --rm -it \
+  -e ANTHROPIC_API_KEY \
+  -v "$PWD/scope.json:/app/scope.json:ro" \
+  -v "$PWD/d3m0n_runs:/app/d3m0n_runs" \
+  d3m0n --scope-file scope.json --objective "..." --mode pentest
+```
+
+The image ships **detection/recon binaries only** — deliberately no
+`sqlmap`/`dalfox`/exploit framework and no shell tool. Each binary is
+still invoked through the same fixed-argv wrapper as before (the model
+can't inject flags or run arbitrary commands); the image just stops those
+four tools from no-op'ing. It runs as a non-root user, and for the
+keyless local-model backend you pass `-e D3M0N_BACKEND=local -e
+D3M0N_LOCAL_MODEL_URL=...` instead of the API key.
+
 ## Running without an API key
 
 D3M0N's "brain" — the planner that decides what to check next — is an LLM,

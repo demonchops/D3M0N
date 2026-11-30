@@ -19,3 +19,6 @@ engagement.yml
 # Go build output, if you build the TUI companion with an output path here.
 tui/d3m0n-tui
 tui/*.exe
+
+# setuptools build artifact (from a non-editable pip install .)
+build/

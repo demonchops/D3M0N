@@ -1,0 +1,19 @@
+# Keep the build context small and never ship local secrets/artifacts.
+.git
+.github
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+*.egg-info/
+d3m0n_runs/
+# Real scope / engagement configs may name a private program -- never
+# bake them into the image (mount them at `docker run` instead).
+scope.json
+engagement.json
+engagement.yaml
+engagement.yml
+# The Go TUI is a separate companion build, not part of the Python image.
+tui/
+tests/
