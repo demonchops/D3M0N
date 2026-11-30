@@ -35,6 +35,12 @@ from d3m0n.agent.loop_steps import _planner_step, _result_interpreter, _tool_rou
 from d3m0n.agent.prompts import SYSTEM_PROMPT
 from d3m0n.agent.specialists import SPECIALISTS
 from d3m0n.safety import Scope
+from d3m0n.agent.blackboard import (
+    POST_HINT_TOOL_SCHEMA,
+    handle_post_hint_call,
+    hints_for,
+    render_hints,
+)
 from d3m0n.tools.registry import TOOL_SCHEMAS
 
 _SPECIALIST_MAX_STEPS = 8
@@ -77,9 +83,14 @@ DELEGATE_TOOL_SCHEMA = {
 
 def _specialist_tool_schemas(tool_names: frozenset[str]) -> list[dict]:
     """TOOL_SCHEMAS filtered to this specialist's tool_names, plus
-    "finish" (always implicit — every sub-loop needs a way to stop)."""
+    "finish" (always implicit — every sub-loop needs a way to stop) and
+    post_hint (every agent can leave leads on the shared blackboard;
+    see agent/blackboard.py). Still never includes delegate_to_specialist
+    — that, not prompt wording, is what stops a specialist delegating
+    further."""
     names = tool_names | {"finish"}
-    return [schema for schema in TOOL_SCHEMAS if schema["name"] in names]
+    filtered = [schema for schema in TOOL_SCHEMAS if schema["name"] in names]
+    return filtered + [POST_HINT_TOOL_SCHEMA]
 
 
 def run_specialist_subloop(
@@ -89,20 +100,30 @@ def run_specialist_subloop(
     scope: Scope,
     client,
     event_log=None,
+    blackboard: list[dict] | None = None,
 ) -> dict:
     """Runs a bounded sub-loop for one specialist. Returns:
       {"specialist":, "task":, "target":, "summary":, "findings": [...],
-       "steps_used":, "error": str | None}
+       "steps_used":, "hints_posted":, "error": str | None}
     `findings` entries are shaped exactly like top-level findings
     ({"tool":, "input":, "result":}), each tagged with "via_specialist"
     — the caller (graph.plan_and_act) merges them straight into the
     top-level findings list rather than this project needing a second,
     parallel findings shape for the report/DefenseMapper to understand.
 
+    `blackboard` is the shared hint list (see agent/blackboard.py) — the
+    SAME list object the orchestrator holds, so a hint this specialist
+    posts is visible to the orchestrator and later specialists. The
+    specialist is seeded with the hints already left for it, and can
+    post its own via the post_hint tool. Passing None means "no shared
+    board" (a standalone sub-loop); it still works, hints just go nowhere.
+
     Never raises — an unknown specialist name, or any failure inside the
     sub-loop, becomes a result with "error" set and no findings, not a
     crashed top-level turn.
     """
+    if blackboard is None:
+        blackboard = []
     specialist = SPECIALISTS.get(specialist_name)
     if specialist is None:
         return {
@@ -112,6 +133,7 @@ def run_specialist_subloop(
             "summary": None,
             "findings": [],
             "steps_used": 0,
+            "hints_posted": 0,
             "error": f"Unknown specialist {specialist_name!r}. Valid: {sorted(SPECIALISTS)}",
         }
 
@@ -121,17 +143,20 @@ def run_specialist_subloop(
     ]
     tools = _specialist_tool_schemas(specialist.tool_names)
 
+    seed = (
+        f"Delegated task: {task}\nPrimary target: {target}\n"
+        f"Confirmed scope: {scope.raw}\n\n"
+    )
+    leads = render_hints(hints_for(blackboard, specialist_name))
+    if leads:
+        seed += (
+            "Leads other agents have already left on the shared blackboard for you — "
+            "use them as starting points:\n" + leads + "\n\n"
+        )
+    seed += "Work this task, then call finish."
+
     sub_state: dict = {
-        "messages": [
-            {
-                "role": "user",
-                "content": (
-                    f"Delegated task: {task}\nPrimary target: {target}\n"
-                    f"Confirmed scope: {scope.raw}\n\n"
-                    "Work this task, then call finish."
-                ),
-            }
-        ],
+        "messages": [{"role": "user", "content": seed}],
         "step": 0,
         "findings": [],
         "cache_breakpoint": None,
@@ -139,6 +164,7 @@ def run_specialist_subloop(
         "summary": None,
     }
 
+    hints_posted = 0
     error = None
     try:
         for _ in range(_SPECIALIST_MAX_STEPS):
@@ -148,12 +174,16 @@ def run_specialist_subloop(
                 continue
 
             finish_call = next((c for c in tool_uses if c.name == "finish"), None)
-            exec_calls = [c for c in tool_uses if c.name != "finish"]
+            post_hint_calls = [c for c in tool_uses if c.name == "post_hint"]
+            exec_calls = [c for c in tool_uses if c.name not in ("finish", "post_hint")]
 
             exec_outcomes = _tool_router(exec_calls, scope, allowed_tools=specialist.tool_names)
             tool_results = _result_interpreter(
                 exec_calls, exec_outcomes, finish_call, sub_state, event_log
             )
+            for call in post_hint_calls:
+                tool_results.append(handle_post_hint_call(call, specialist_name, blackboard))
+                hints_posted += 1
             sub_state["messages"].append({"role": "user", "content": tool_results})
 
             if sub_state["done"]:
@@ -173,5 +203,6 @@ def run_specialist_subloop(
         "summary": sub_state.get("summary"),
         "findings": findings,
         "steps_used": sub_state["step"],
+        "hints_posted": hints_posted,
         "error": error,
     }

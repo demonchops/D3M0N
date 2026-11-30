@@ -160,6 +160,7 @@ def main(argv: list[str] | None = None) -> int:
         summary_before_critic=final_state.get("summary_before_critic"),
         defense_recommendations=final_state.get("defense_recommendations"),
         poc_exploits=final_state.get("poc_exploits"),
+        collaboration_blackboard=final_state.get("blackboard"),
     )
 
     print("\n" + "=" * 70)
@@ -182,6 +183,9 @@ def main(argv: list[str] | None = None) -> int:
         )
     elif poc and poc.get("generation_error"):
         print(f"Proof-of-concept artifacts: generation failed ({poc['generation_error']})")
+    board = final_state.get("blackboard")
+    if board:
+        print(f"Shared blackboard: {len(board)} hints exchanged between agents (in report)")
     print(f"Findings written to: {report_path}")
     events_path = final_state.get("events_path")
     if events_path:

@@ -501,3 +501,133 @@ def test_delegation_result_summarized_back_to_orchestrator(monkeypatch):
         if isinstance(block, dict) and block.get("type") == "tool_result"
     ]
     assert any("web_recon" in t and "nothing notable found" in t for t in tool_result_texts)
+
+
+# --- shared blackboard, end to end through the real orchestrator loop ---
+
+
+def test_orchestrator_can_post_a_hint_to_the_blackboard(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "c1",
+                            "post_hint",
+                            note="example.com/graphql is worth an introspection check",
+                            for_specialist="injection_analysis",
+                        )
+                    ]
+                ),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+
+    assert len(final_state["blackboard"]) == 1
+    assert final_state["blackboard"][0]["author"] == "orchestrator"
+    assert final_state["blackboard"][0]["for_specialist"] == "injection_analysis"
+
+
+def test_specialist_posted_hint_surfaces_in_delegation_result_for_orchestrator(monkeypatch):
+    # The collaboration payoff: web_recon posts a lead during its sub-loop,
+    # and that lead comes back to the orchestrator in the delegation
+    # tool_result so it can act on it (e.g. delegate to injection_analysis).
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                # orchestrator delegates to web_recon
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "c1",
+                            "delegate_to_specialist",
+                            specialist="web_recon",
+                            task="map it",
+                            target="example.com",
+                        )
+                    ]
+                ),
+                # web_recon's sub-loop: post a hint, then finish
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "s1",
+                            "post_hint",
+                            note="found GraphQL at /graphql",
+                            for_specialist="injection_analysis",
+                            target="https://example.com/graphql",
+                        )
+                    ]
+                ),
+                _ScriptedResponse([_tool_use("s2", "finish", summary="mapped")]),
+                # orchestrator's next turn: finish
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+
+    # The hint made it onto the shared board...
+    assert any(h["note"] == "found GraphQL at /graphql" for h in final_state["blackboard"])
+    # ...and surfaced to the orchestrator in the delegation tool_result.
+    tool_result_texts = [
+        block["content"]
+        for msg in final_state["messages"]
+        if msg["role"] == "user" and isinstance(msg["content"], list)
+        for block in msg["content"]
+        if isinstance(block, dict) and block.get("type") == "tool_result"
+    ]
+    assert any("found GraphQL at /graphql" in t and "blackboard" in t.lower() for t in tool_result_texts)
+
+
+def test_blackboard_hints_get_redacted(monkeypatch):
+    # A hint could quote a secret a specialist saw -- the board goes into
+    # the report, so configured credentials must be redacted out of it.
+    monkeypatch.setattr(
+        policy_mod, "SETTINGS", Settings(session_headers={"Cookie": "sid=LEAKED-TOKEN"})
+    )
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient(
+            [
+                _ScriptedResponse(
+                    [
+                        _tool_use(
+                            "c1",
+                            "post_hint",
+                            note="saw sid=LEAKED-TOKEN in app.js",
+                            target="https://example.com/?s=sid=LEAKED-TOKEN",
+                        )
+                    ]
+                ),
+                _ScriptedResponse([_tool_use("c2", "finish", summary="done")]),
+            ]
+        ),
+    )
+
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+
+    entry = final_state["blackboard"][0]
+    assert "LEAKED-TOKEN" not in entry["note"]
+    assert "LEAKED-TOKEN" not in (entry["target"] or "")
+    assert "REDACTED" in entry["note"]
+
+
+def test_no_hints_means_empty_board_not_none(monkeypatch):
+    monkeypatch.setattr(
+        graph_mod,
+        "_client",
+        lambda: _ScriptedClient([_ScriptedResponse([_tool_use("c1", "finish", summary="done")])]),
+    )
+    final_state = graph_mod.run_agent("objective", "example.com", max_steps=5, live_events=False)
+    assert final_state["blackboard"] == []

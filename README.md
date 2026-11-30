@@ -284,6 +284,30 @@ capability the underlying tools don't already have. The orchestrator
 decides when delegating is worth it — nothing requires it, and a run
 that never delegates behaves exactly as it did before this existed.
 
+### Shared blackboard (how the agents coordinate)
+
+The orchestrator and the specialists share a small **blackboard** of
+hints within a run, so discoveries compound instead of each agent
+starting blind. Any agent can call `post_hint` to leave a short,
+specific lead — "found a GraphQL endpoint at /graphql; injection_analysis
+should introspect it" — optionally addressed to one specialist. When the
+orchestrator delegates, the specialist is seeded with the hints left for
+it; and a lead a specialist posts comes back to the orchestrator in the
+delegation result, so it can act on it next (e.g. delegate that GraphQL
+lead to `injection_analysis`). The whole board is saved as
+`collaboration_blackboard` in the JSON report.
+
+This is the same *stigmergic* coordination the real ARTEX project uses —
+agents leaving findings in shared state that other agents build on —
+rather than agents exchanging free-form chat (which drifts and burns
+tokens). It is deliberately **not** ARTEX's other half: ARTEX's workers
+actively exploit live targets with a full Kali toolset in sandboxed
+containers. D3M0N has no such worker and never will — a hint is only a
+note (it triggers no network action), and anything acted on later still
+goes through the same scope check as every other tool call. Hints are
+redacted for configured secrets before they reach the report, same as
+everything else.
+
 ## Burp Suite integration
 
 Two tools, because which one applies depends on your Burp edition — and in
@@ -458,6 +482,7 @@ src/d3m0n/
                      level loop AND every specialist sub-loop (see below)
     specialists.py    the 4 specialist personas (prompt addendum + tool subset)
     delegation.py     delegate_to_specialist's schema + bounded sub-loop runner
+    blackboard.py     shared hint board the orchestrator + specialists coordinate through
     defense_mapper.py  --mode pentest's remediation/detection-rule pass
     poc_generator.py  --mode pentest's non-destructive PoC artifacts (operator-run)
     backends.py       Claude vs. a local OpenAI-compatible model (see above)

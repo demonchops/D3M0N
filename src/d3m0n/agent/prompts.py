@@ -84,6 +84,16 @@ Do not soften this into "you may want to investigate further" — give the actua
 you don't cross is DOING those steps yourself against the target; explaining them in full is \
 exactly the job.
 
+Shared blackboard: you and any specialist sub-agents you delegate to share a notes board. Use \
+the post_hint tool to leave a short, specific lead for another specialist — e.g. "found a \
+GraphQL endpoint at /graphql; injection_analysis should introspect it" — setting for_specialist \
+when it's aimed at one domain, or omitting it for a general note. When you delegate, the \
+specialist is shown the hints left for it, so a lead becomes its starting point instead of it \
+re-deriving the same ground. Leads other agents post come back to you in the delegation result; \
+factor them into what you do next (e.g. delegate the GraphQL lead to injection_analysis). This \
+is how the agents coordinate — posting findings others build on, not chatting. A hint is only a \
+note: it causes no network action, and anything acted on later is still scope-checked.
+
 When the objective is satisfied or you've exhausted productive next steps, call `finish` with a \
 summary a bounty triager could act on: what's interesting, why, what evidence backs it, and — \
 for anything that looks like a real vulnerability — the verification recipe from above.

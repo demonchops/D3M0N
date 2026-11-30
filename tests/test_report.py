@@ -70,3 +70,18 @@ def test_report_omits_poc_exploits_when_absent(tmp_path):
     path = write_report(str(tmp_path), "test objective", "example.com", [], summary="Summary.")
     data = json.loads(open(path).read())
     assert "poc_exploits" not in data
+
+
+def test_report_includes_collaboration_blackboard_when_present(tmp_path):
+    board = [{"author": "web_recon", "for_specialist": "injection_analysis", "target": None, "note": "x"}]
+    path = write_report(
+        str(tmp_path), "obj", "example.com", [], summary="S.", collaboration_blackboard=board
+    )
+    data = json.loads(open(path).read())
+    assert data["collaboration_blackboard"] == board
+
+
+def test_report_omits_collaboration_blackboard_when_empty(tmp_path):
+    path = write_report(str(tmp_path), "obj", "example.com", [], summary="S.", collaboration_blackboard=[])
+    data = json.loads(open(path).read())
+    assert "collaboration_blackboard" not in data

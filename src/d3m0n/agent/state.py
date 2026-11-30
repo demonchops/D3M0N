@@ -19,3 +19,4 @@ class AgentState(TypedDict):
     summary_before_critic: str | None  # set only if --mode pentest's critic pass revised the summary
     defense_recommendations: dict | None  # set only in --mode pentest -- see agent/defense_mapper.py
     poc_exploits: dict | None  # set only in --mode pentest -- see agent/poc_generator.py
+    blackboard: list[dict[str, Any]]  # shared hints between orchestrator + specialists -- see agent/blackboard.py

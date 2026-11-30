@@ -16,6 +16,7 @@ def write_report(
     summary_before_critic: str | None = None,
     defense_recommendations: dict | None = None,
     poc_exploits: dict | None = None,
+    collaboration_blackboard: list[dict] | None = None,
 ) -> str:
     os.makedirs(output_dir, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
@@ -33,6 +34,8 @@ def write_report(
         record["defense_recommendations"] = defense_recommendations
     if poc_exploits:
         record["poc_exploits"] = poc_exploits
+    if collaboration_blackboard:
+        record["collaboration_blackboard"] = collaboration_blackboard
     with open(path, "w") as f:
         json.dump(record, f, indent=2, default=str)
     return path

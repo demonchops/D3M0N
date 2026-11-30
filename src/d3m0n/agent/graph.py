@@ -55,6 +55,7 @@ import anthropic
 from langgraph.graph import END, StateGraph
 
 from d3m0n.agent.backends import OpenAICompatibleClient
+from d3m0n.agent.blackboard import POST_HINT_TOOL_SCHEMA, handle_post_hint_call, render_hints
 from d3m0n.agent.defense_mapper import run_defense_mapper
 from d3m0n.agent.poc_generator import run_poc_generator
 from d3m0n.agent.delegation import DELEGATE_TOOL_SCHEMA, run_specialist_subloop
@@ -75,10 +76,13 @@ from d3m0n.safety import OutOfScopeError, Scope, parse_scope
 from d3m0n.tools.registry import TOOL_SCHEMAS
 
 # The top-level orchestrator's own tool list: every registered tool plus
-# delegate_to_specialist. Built fresh here (not by appending to
-# loop_steps._TOOLS_WITH_CACHE) so the cache_control marker lands on the
+# delegate_to_specialist and post_hint. Built fresh here (not by appending
+# to loop_steps._TOOLS_WITH_CACHE) so the cache_control marker lands on the
 # true last entry of THIS list, not the 16-tool list's old last entry.
-_ORCHESTRATOR_TOOLS: list[dict] = [dict(t) for t in TOOL_SCHEMAS] + [dict(DELEGATE_TOOL_SCHEMA)]
+_ORCHESTRATOR_TOOLS: list[dict] = [dict(t) for t in TOOL_SCHEMAS] + [
+    dict(DELEGATE_TOOL_SCHEMA),
+    dict(POST_HINT_TOOL_SCHEMA),
+]
 if _ORCHESTRATOR_TOOLS:
     _ORCHESTRATOR_TOOLS[-1] = {**_ORCHESTRATOR_TOOLS[-1], "cache_control": {"type": "ephemeral"}}
 
@@ -174,7 +178,16 @@ def _handle_delegate_call(call, scope: Scope, client, state: AgentState, event_l
             tools=[{"name": f"delegate:{specialist_name}", "target": target}],
         )
 
-    result = run_specialist_subloop(specialist_name, task, target, scope, client, event_log)
+    # The specialist shares the orchestrator's blackboard list (same
+    # object), so hints it posts are visible here afterwards. Snapshot the
+    # length first so we can tell the orchestrator exactly which hints are
+    # NEW from this delegation and worth acting on next.
+    blackboard = state["blackboard"]
+    hints_before = len(blackboard)
+    result = run_specialist_subloop(
+        specialist_name, task, target, scope, client, event_log, blackboard=blackboard
+    )
+    new_hints = blackboard[hints_before:]
     state["findings"].extend(
         {
             "tool": f["tool"],
@@ -203,6 +216,11 @@ def _handle_delegate_call(call, scope: Scope, client, state: AgentState, event_l
         content = (
             f"Specialist {specialist_name!r} finished ({result['steps_used']} steps, "
             f"{len(result['findings'])} findings): {result['summary']}"
+        )
+    if new_hints:
+        content += (
+            f"\n\nLeads it posted to the shared blackboard "
+            f"(consider acting on these next):\n{render_hints(new_hints)}"
         )
     limit = SETTINGS.max_result_chars
     if len(content) > limit:
@@ -241,8 +259,11 @@ def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_dir
 
         finish_call = next((c for c in tool_uses if c.name == "finish"), None)
         delegate_calls = [c for c in tool_uses if c.name == "delegate_to_specialist"]
+        post_hint_calls = [c for c in tool_uses if c.name == "post_hint"]
         exec_calls = [
-            c for c in tool_uses if c.name not in ("finish", "delegate_to_specialist")
+            c
+            for c in tool_uses
+            if c.name not in ("finish", "delegate_to_specialist", "post_hint")
         ]
 
         if event_log is not None and exec_calls:
@@ -254,6 +275,11 @@ def build_graph(scope: Scope, event_log: EventLog | None = None, methodology_dir
 
         exec_outcomes = _tool_router(exec_calls, scope)
         tool_results = _result_interpreter(exec_calls, exec_outcomes, finish_call, state, event_log)
+
+        # Hints the orchestrator posts itself (author "orchestrator") land
+        # on the same shared board the specialists read.
+        for call in post_hint_calls:
+            tool_results.append(handle_post_hint_call(call, "orchestrator", state["blackboard"]))
 
         # Delegate calls run sequentially, one at a time -- each one is
         # already a multi-turn sub-conversation of its own, so batching
@@ -326,6 +352,7 @@ def run_agent(
         "summary_before_critic": None,
         "defense_recommendations": None,
         "poc_exploits": None,
+        "blackboard": [],
     }
     final_state = compiled.invoke(initial)
 
@@ -392,6 +419,14 @@ def run_agent(
         for entry in final_state["poc_exploits"].get("entries", []):
             for field in ("finding_summary", "vuln_class", "poc_type", "poc", "success_indicator", "caveat"):
                 entry[field] = redact_known_secrets(entry.get(field, ""))
+    if final_state.get("blackboard"):
+        # A hint a specialist posts could quote a secret it saw (e.g.
+        # "found sid=... in app.js") -- the board goes into the report, so
+        # redact its note/target fields the same way as everything else.
+        for entry in final_state["blackboard"]:
+            entry["note"] = redact_known_secrets(entry.get("note", ""))
+            if entry.get("target"):
+                entry["target"] = redact_known_secrets(entry["target"])
 
     if event_log is not None:
         event_log.emit(
