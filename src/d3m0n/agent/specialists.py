@@ -48,6 +48,7 @@ SPECIALISTS: dict[str, Specialist] = {
             {
                 "dns_lookup",
                 "http_probe",
+                "httpx_probe",
                 "tls_info",
                 "nmap_scan",
                 "crawl_site",

@@ -195,6 +195,10 @@ def _short_note(tool_name: str, result: dict) -> str:
         return f"{result.get('count', 0)} paths found"
     if tool_name == "http_probe":
         return f"HTTP {result.get('status')} — {result.get('server') or 'no server header'}"
+    if tool_name == "httpx_probe":
+        n = result.get("count", 0)
+        first = (result.get("results") or [{}])[0]
+        return f"{n} probed — HTTP {first.get('status_code')} {first.get('webserver') or ''}".strip()
     if tool_name == "tls_info":
         return f"expires in {result.get('expires_in_days')}d"
     if tool_name == "burp_scan":

@@ -18,6 +18,7 @@ from d3m0n.tools.cors_check import cors_check
 from d3m0n.tools.crawler import crawl_site
 from d3m0n.tools.fuzz import ffuf_scan
 from d3m0n.tools.graphql import graphql_introspect
+from d3m0n.tools.httpx_probe import httpx_probe
 from d3m0n.tools.idor_check import idor_check
 from d3m0n.tools.js_secrets import js_secrets_scan
 from d3m0n.tools.recon import dns_lookup, http_probe, tls_info
@@ -83,6 +84,19 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
             "properties": {
                 "target": {"type": "string", "description": "Root domain, e.g. example.com"}
             },
+            "required": ["target"],
+        },
+    },
+    {
+        "name": "httpx_probe",
+        "description": (
+            "Fast HTTP probe of a host/URL via httpx: reports HTTP status, page title, "
+            "web-server banner, and detected technologies. Detection/recon only — like a "
+            "richer http_probe for quickly characterizing what a host is running."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {"target": {"type": "string", "description": "URL or hostname"}},
             "required": ["target"],
         },
     },
@@ -387,6 +401,7 @@ _DISPATCH: dict[str, Callable[..., dict]] = {
     "tls_info": lambda target, port=443, **_: tls_info(target, port),
     "nmap_scan": lambda target, ports="1-1024", **_: nmap_scan(target, ports),
     "subfinder_scan": lambda target, **_: subfinder_scan(target),
+    "httpx_probe": lambda target, **_: httpx_probe(target),
     "nuclei_scan": lambda target, severity="medium,high,critical", **_: nuclei_scan(target, severity),
     "ffuf_scan": lambda target, wordlist=None, **_: ffuf_scan(target, wordlist),
     "burp_scan": lambda target, paths=None, scan_config_name=None, **_: burp_scan(

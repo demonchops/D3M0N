@@ -57,11 +57,11 @@ the network, unless you use `--scope-file` (below).
 
 ### Docker (ships the detection toolset)
 
-Four tools — `nmap_scan`, `subfinder_scan`, `nuclei_scan`, `ffuf_scan` —
-shell out to external binaries, and politely no-op with "`<binary>` is not
-installed" when those aren't on `PATH`. The provided `Dockerfile` builds
-an image with `nmap`, `subfinder`, `nuclei`, and `ffuf` installed, so
-those tools are functional out of the box:
+Five tools — `nmap_scan`, `subfinder_scan`, `httpx_probe`, `nuclei_scan`,
+`ffuf_scan` — shell out to external binaries, and politely no-op with
+"`<binary>` is not installed" when those aren't on `PATH`. The provided
+`Dockerfile` builds an image with `nmap`, `subfinder`, `httpx`, `nuclei`,
+and `ffuf` installed, so those tools are functional out of the box:
 
 ```bash
 docker build -t d3m0n .
@@ -519,6 +519,7 @@ src/d3m0n/
     registry.py      tool schema registry + the scope-enforcing dispatcher
     recon.py          DNS, HTTP headers, TLS cert info
     subdomain.py      subfinder wrapper
+    httpx_probe.py    httpx wrapper (HTTP probing / tech detection)
     vuln.py           nuclei wrapper (template-based detection)
     fuzz.py           ffuf wrapper (content discovery)
     scan.py           nmap wrapper
@@ -553,6 +554,9 @@ tests/
 
 - `dns_lookup` — resolve A/AAAA/MX/TXT/NS records
 - `http_probe` — fetch headers, status, server banner, title
+- `httpx_probe` — fast HTTP probe: status, title, web-server banner,
+  detected tech (needs `httpx`:
+  `go install github.com/projectdiscovery/httpx/cmd/httpx@latest`)
 - `tls_info` — certificate subject/issuer/expiry
 - `subfinder_scan` — passive subdomain enumeration (needs `subfinder`
   installed: `go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest`)

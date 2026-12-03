@@ -3,7 +3,8 @@
 # Ships the DETECTION/RECON binaries the tool wrappers look for so they
 # stop no-op'ing with "<binary> is not installed":
 #   nmap (service/version detection), subfinder (subdomain enum),
-#   nuclei (template-based detection), ffuf (content discovery).
+#   httpx (HTTP probing/tech detection), nuclei (template-based
+#   detection), ffuf (content discovery).
 #
 # Deliberately NO sqlmap / dalfox / metasploit / any exploit framework,
 # and NO shell tool. D3M0N invokes each binary through a fixed-argv
@@ -21,6 +22,7 @@ ENV GOBIN=/out
 RUN mkdir -p /out \
  && go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@latest \
  && go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@latest \
+ && go install github.com/projectdiscovery/httpx/cmd/httpx@latest \
  && go install github.com/ffuf/ffuf/v2@latest
 
 # ---- final image ----
@@ -30,7 +32,7 @@ FROM python:3.12-slim-bookworm
 RUN apt-get update \
  && apt-get install -y --no-install-recommends nmap ca-certificates \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=tools /out/nuclei /out/subfinder /out/ffuf /usr/local/bin/
+COPY --from=tools /out/nuclei /out/subfinder /out/httpx /out/ffuf /usr/local/bin/
 
 WORKDIR /app
 COPY pyproject.toml ./
